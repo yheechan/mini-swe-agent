@@ -59,7 +59,7 @@ DATASET_MAPPING = {
     "smith": "SWE-bench/SWE-smith",
     "_test": "klieret/swe-bench-dummy-test-dataset",
     "rebench": "nebius/SWE-rebench",
-    "pro": "ScaleAI/SWE-bench_Pro"
+    "pro": "ScaleAI/SWE-bench_Pro",
 }
 
 app = typer.Typer(rich_markup_mode="rich", add_completion=False)
@@ -93,6 +93,14 @@ def get_sb_environment(config: dict, instance: dict) -> Environment:
         if out["returncode"] != 0:
             raise RuntimeError(f"Error executing startup command: {out}")
     return env
+
+
+def get_task(instance: dict) -> str:
+    """Problem statement, plus the requirements and new interfaces of SWE-bench Pro instances."""
+    task = instance["problem_statement"]
+    if "interface" in instance:
+        task += f"\n\n## Requirements\n{instance['requirements']}\n\n## New Interfaces\n{instance['interface']}"
+    return task
 
 
 def update_preds_file(output_path: Path, instance_id: str, model_name: str, result: str):
@@ -133,9 +141,7 @@ def process_instance(
     remove_from_preds_file(output_dir / "preds.json", instance_id)
     (instance_dir / f"{instance_id}.traj.json").unlink(missing_ok=True)
     model = get_model(config=config.get("model", {}))
-    task = instance["problem_statement"]
-    if "interface" in instance:
-        task += f"\n\n## Requirements\n{instance['requirements']}\n\n## New Interfaces\n{instance['interface']}"
+    task = get_task(instance)
 
     progress_manager.on_instance_start(instance_id)
     progress_manager.update_instance_status(instance_id, "Pulling/starting environment")

@@ -12,6 +12,7 @@ from minisweagent.models import get_model
 from minisweagent.run.benchmarks.swebench import (
     DATASET_MAPPING,
     get_sb_environment,
+    get_task,
 )
 from minisweagent.utils.log import logger
 from minisweagent.utils.serialize import UNSET, recursive_merge
@@ -93,7 +94,7 @@ def main(
         config.get("agent", {}),
         default_type="interactive",
     )
-    agent.run(instance["problem_statement"])
+    agent.run(get_task(instance))
 
 
 if __name__ == "__main__":
