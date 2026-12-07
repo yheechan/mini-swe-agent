@@ -138,6 +138,8 @@ exclude = [
     "tests/test_data",
     # Exclude commands so they don't get the __future__ imports
     "config/commands",
+    # Git submodules: code of other repositories
+    "src/minisweagent/modules",
 ]
 
 line-length = 120
@@ -271,6 +273,7 @@ disable = [
 ]
 
 [tool.pytest.ini_options]
+testpaths = ["tests"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 markers = [
