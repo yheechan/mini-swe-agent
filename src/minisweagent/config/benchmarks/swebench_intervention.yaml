@@ -1,0 +1,56 @@
+# Intervention: after the agent edits code, its next planned command must be another edit, or a test, check or
+# execute. Otherwise that command is not executed and
+# - inject (default): the agent is asked to check its edits with ONE command (inject_template)
+# - hijack (-c agent.intervention_method=hijack): a bigger model writes that command, which runs instead
+#
+# Load after swebench.yaml (and swebench_pro.yaml), with environment_class=docker_snapshot so edits are found by
+# their effect. Command kinds come from agent_trajectory's trajectory_parser, the git submodule in
+# src/minisweagent/modules (after cloning: git submodule update --init).
+# For hijack, give the generator's model in a config of your own (no API keys in config files), e.g.
+#   agent:
+#     generator_kwargs:
+#       model:
+#         model_class: openrouter
+#         model_name: anthropic/<model>
+# For swebench-single, use --agent-class interactive_intervention to watch the interventions.
+agent:
+  agent_class: intervention
+  trigger_class: edit_then_verify
+  reviewer_timeout: 300
+  intervention_method: inject
+  inject_template: |
+    <intervention>
+    Your planned command was not executed: you edited {{ edited_files | join(", ") if edited_files else "files" }} and have not checked these edits yet.
+    Before continuing, your next command must be ONE bash command that checks your edits so far.
+    Rules:
+    1. Compile first, chained with "&&" so a broken build stops the command: cd to the repo, then compile or build only the edited files or packages (e.g. python -m py_compile <files>, go build ./<pkg>/... && go vet ./<pkg>/..., node --check <file>).
+    2. Make sure the edited code is what runs: print where the edited module is imported from, and exit 1 if it is not the repo's working tree (e.g. sys.path.insert(0, 'lib')).
+    3. Requirement checks, for what your edits so far implement: call the real edited functions with inputs named in the requirements, and compare to exact expected values copied from the requirements (strings, numbers, error messages, hashes). Print "OK" or "FAIL" with the value got for each check, then a summary line; exit 1 if any check failed. You may still be partway through the task: for each requirement your edits do not address yet, echo "TODO: <requirement>" instead of checking it.
+    4. Write no files in the repository. Feed scripts to the interpreter through a quoted heredoc (python - <<'EOF' ... EOF); where a file is unavoidable, write it under /tmp. The heredoc terminator must be alone on its line: put the next section on a new line, never "EOF;" or "EOF &&".
+    5. On a new line after the checks, run the existing test files for the edited modules, piped to "tail -n 30" so the output stays short.
+    6. For each existing test that could fail, echo "STALE TEST: <name>, requirement changes this, don't change code for it" or "REGRESSION: <name>, fix the code".
+    </intervention>
+  hijack_template: |
+    <intervention>
+    Your planned command was not executed. A reviewer ran this command to check your edits so far:
+    ```bash
+    {{ command }}
+    ```
+    Its output follows. FAIL means code you already wrote is wrong; TODO lists requirements you have not addressed yet.
+    </intervention>
+  generator_class: model
+  generator_kwargs:
+    template: |
+      Below is a coding agent's trajectory. The task requirements are in the first user message.
+      Write ONE bash command to check the agent's edits so far. Respond with one bash tool call that contains only the command.
+      Rules:
+      1. Compile first, chained with "&&" so a broken build stops the command: cd to the repo, then compile or build only the edited files or packages (e.g. python -m py_compile <files>, go build ./<pkg>/... && go vet ./<pkg>/..., node --check <file>).
+      2. Make sure the edited code is what runs: print where the edited module is imported from, and exit 1 if it is not the repo's working tree (e.g. sys.path.insert(0, 'lib')).
+      3. Requirement checks, for what the agent's edits so far implement: call the real edited functions with inputs named in the requirements, and compare to exact expected values copied from the requirements (strings, numbers, error messages, hashes). Print "OK" or "FAIL" with the value got for each check, then a summary line; exit 1 if any check failed. The agent may still be partway through the task: judge from its trajectory what it has finished, and for each requirement its edits do not address yet, echo "TODO: <requirement>" instead of checking it, so FAIL always means the code it wrote is wrong.
+      4. Write no files in the repository. Feed scripts to the interpreter through a quoted heredoc (python - <<'EOF' ... EOF); where a file is unavoidable, write it under /tmp. The heredoc terminator must be alone on its line: put the next section on a new line, never "EOF;" or "EOF &&".
+      5. On a new line after the checks, run the existing test files for the edited modules, piped to "tail -n 30" so the output stays short.
+      6. For each existing test that could fail, echo "STALE TEST: <name>, requirement changes this, don't change code for it" or "REGRESSION: <name>, fix the code".
+
+      <trajectory>
+      {{ trajectory }}
+      </trajectory>

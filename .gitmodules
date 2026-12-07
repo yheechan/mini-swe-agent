@@ -1,0 +1,6 @@
+[submodule "src/minisweagent/modules/trajectory_parser"]
+	path = src/minisweagent/modules/trajectory_parser
+	url = https://github.com/yheechan/trajectory_parser.git
+[submodule "analysis/mini-swe-agent-analysis"]
+	path = analysis/mini-swe-agent-analysis
+	url = https://github.com/yheechan/mini-swe-agent-analysis.git

@@ -8,6 +8,8 @@ from minisweagent import Agent, Environment, Model
 _AGENT_MAPPING = {
     "default": "minisweagent.agents.default.DefaultAgent",
     "interactive": "minisweagent.agents.interactive.InteractiveAgent",
+    "intervention": "minisweagent.agents.intervention.InterventionAgent",
+    "interactive_intervention": "minisweagent.agents.interactive_intervention.InteractiveInterventionAgent",
 }
 
 

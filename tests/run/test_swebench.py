@@ -6,6 +6,7 @@ import pytest
 from pydantic import BaseModel
 
 from minisweagent import package_dir
+from minisweagent.agents.intervention import InterventionAgent
 from minisweagent.models.test_models import DeterministicModel, make_output
 from minisweagent.run.benchmarks.swebench import (
     filter_instances,
@@ -15,6 +16,7 @@ from minisweagent.run.benchmarks.swebench import (
     remove_from_preds_file,
     update_preds_file,
 )
+from minisweagent.run.benchmarks.utils.common import ProgressTrackingAgent, get_progress_tracking_agent_class
 
 
 def _make_model_from_fixture(text_outputs: list[str], cost_per_call: float = 1.0, **kwargs) -> DeterministicModel:
@@ -75,6 +77,13 @@ def test_swebench_end_to_end(github_test_data, tmp_path, workers, container_exec
     traj_output_file = tmp_path / instance_id / f"{instance_id}.traj.json"
     output_trajectory = json.loads(traj_output_file.read_text())
     assert output_trajectory["messages"][-1]["content"] == last_message
+
+
+def test_get_progress_tracking_agent_class():
+    assert get_progress_tracking_agent_class() is ProgressTrackingAgent
+    agent_class = get_progress_tracking_agent_class("intervention")
+    assert agent_class.__name__ == "ProgressTrackingInterventionAgent"
+    assert issubclass(agent_class, ProgressTrackingAgent) and issubclass(agent_class, InterventionAgent)
 
 
 def test_get_image_name_with_existing_image_name():
