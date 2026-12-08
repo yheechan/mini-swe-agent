@@ -21,6 +21,7 @@ AGENT_CONFIG = {
     "cost_limit": 0,
     "inject_template": "Check your edits: {{ edited_files }} {{ planned_kinds }}",
     "hijack_template": "A reviewer ran: {{ command }}",
+    "both_template": "Check now: {{ edited_files }}",
 }
 
 
@@ -76,6 +77,14 @@ class NoCommandGenerator:
     def generate(self, agent: InterventionAgent, reason: dict) -> tuple[str, dict]:
         extra = {"cost": self.cost, "response": {"usage": {"prompt_tokens": 7, "completion_tokens": 3}}}
         raise FormatError({"role": "user", "content": "No tool calls found", "extra": extra})
+
+
+class TextGenerator(NoCommandGenerator):
+    """Answers in a text-based model's format, not with a tool call."""
+
+    def generate(self, agent: InterventionAgent, reason: dict) -> tuple[str, dict]:
+        message = {"role": "assistant", "content": "```bash\nls\n```", "extra": {"actions": [{"command": "ls"}]}}
+        return "ls", {"cost": self.cost, "message": message}
 
 
 class EmptyCommandGenerator(NoCommandGenerator):
@@ -147,6 +156,57 @@ def test_hijack_runs_generated_command(tmp_path):
     }
 
 
+def test_both_writes_generated_command_as_agents_own(tmp_path):
+    check = "python3 -m py_compile fix.py && echo CHECKED"
+    generated = toolcall_outputs(check)
+    agent = make_agent(
+        tmp_path,
+        "echo 'x = 1' > fix.py",
+        "cat fix.py",
+        SUBMIT,
+        intervention_method="both",
+        generator_kwargs=generator(*generated),
+        output_path=tmp_path / "traj.json",
+    )
+    assert agent.run("Fix it")["exit_status"] == "Submitted"
+    roles = ["system", "user", "assistant", "tool", "user", "assistant", "tool", "assistant", "exit"]
+    assert [m["role"] for m in agent.messages] == roles
+    request, written, output = agent.messages[4:7]
+    assert request["content"] == "Check now: ['fix.py']"
+    assert written["content"] is None and written["tool_calls"] == generated[0]["tool_calls"]
+    assert written["extra"]["actions"] == [{"command": check, "tool_call_id": "call_0"}]
+    assert output["tool_call_id"] == "call_0" and output["extra"]["returncode"] == 0 and "CHECKED" in output["content"]
+    assert not any("cat fix.py" in json.dumps(m.get("tool_calls")) for m in agent.messages)
+    record = written["extra"]["intervention"]
+    assert record["method"] == "both" and record["planned_commands"] == ["cat fix.py"]
+    assert record["planned_message"]["extra"]["actions"] == [{"command": "cat fix.py", "tool_call_id": "call_1"}]
+    assert record["generator"]["model_name"] == "reviewer"
+    assert json.loads((tmp_path / "traj.json").read_text())["messages"][5]["extra"]["intervention"]["method"] == "both"
+    info = agent.serialize()["info"]
+    assert info["model_stats"]["instance_cost"] == 3.0
+    assert info["intervention_stats"] == {
+        "n_interventions": 1,
+        "n_generator_failures": 0,
+        "generator_calls": 1,
+        "generator_cost": 1.0,
+    }
+
+
+def test_both_needs_generator_in_agents_format(tmp_path):
+    agent = make_agent(
+        tmp_path,
+        "echo 'x = 1' > fix.py",
+        "cat fix.py",
+        intervention_method="both",
+        generator_class=f"{__name__}.TextGenerator",
+        generator_kwargs={"cost": 0.5},
+    )
+    with pytest.raises(ValueError, match="share a format"):
+        agent.run("Fix it")
+    assert agent.messages[-1]["extra"]["exit_status"] == "ValueError"
+    assert agent.messages[-2]["extra"]["actions"][0]["command"] == "cat fix.py"
+
+
 @pytest.mark.parametrize(
     ("generator_class", "generator_record"),
     [
@@ -164,13 +224,14 @@ def test_hijack_runs_generated_command(tmp_path):
         ("EmptyCommandGenerator", {"cost": 0.5}),
     ],
 )
-def test_hijack_without_generated_command_runs_planned_command(tmp_path, generator_class, generator_record):
+@pytest.mark.parametrize("method", ["hijack", "both"])
+def test_hijack_without_generated_command_runs_planned_command(tmp_path, generator_class, generator_record, method):
     agent = make_agent(
         tmp_path,
         "echo 'x = 1' > fix.py",
         "cat fix.py",
         SUBMIT,
-        intervention_method="hijack",
+        intervention_method=method,
         generator_class=f"{__name__}.{generator_class}",
         generator_kwargs={"cost": 0.5},
         output_path=tmp_path / "traj.json",
@@ -180,7 +241,7 @@ def test_hijack_without_generated_command_runs_planned_command(tmp_path, generat
     assert "x = 1" in agent.messages[5]["content"]
     assert sum("generator_failure" in m.get("extra", {}) for m in agent.messages) == 1
     assert json.loads((tmp_path / "traj.json").read_text())["messages"][4]["extra"]["generator_failure"] == {
-        "method": "hijack",
+        "method": method,
         "planned_commands": ["cat fix.py"],
         "edited_files": ["fix.py"],
         "planned_kinds": [["read"]],

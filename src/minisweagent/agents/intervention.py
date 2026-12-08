@@ -5,6 +5,8 @@ A trigger decides *when*: `check` sees the planned commands before they run, `up
 
 - inject: the planned commands are not executed; the agent gets `inject_template` and writes the check itself
 - hijack: the planned commands are not executed; a generator (e.g. a bigger model) writes a command that runs instead
+- both: the planned message leaves the agent's history; the agent is asked to check its edits (`both_template`), and
+  the generator's message, with its command, is added as the agent's answer and runs
 
 Triggers and generators are selected by short name or import path, so research code can bring its own.
 """
@@ -32,7 +34,9 @@ class InterventionAgentConfig(AgentConfig):
     """Shown to the agent instead of running its planned commands (inject). Gets the trigger's reason."""
     hijack_template: str
     """Shown to the agent before the generator's `command` runs (hijack). Gets the trigger's reason."""
-    intervention_method: Literal["inject", "hijack"] = "inject"
+    both_template: str
+    """Asks the agent to check its edits (both); the generator's message then answers it as the agent's own."""
+    intervention_method: Literal["inject", "hijack", "both"] = "inject"
     max_interventions: int = 0
     """Stop intervening after this many interventions (0 = no limit)."""
     trigger_class: str = "edit_then_verify"
@@ -50,7 +54,7 @@ class InterventionAgent(DefaultAgent):
         super().__init__(*args, config_class=config_class, **kwargs)
         self.trigger = _load(self.config.trigger_class, _TRIGGER_MAPPING)(**self.config.trigger_kwargs)
         self.generator = None
-        if self.config.intervention_method == "hijack":
+        if self.config.intervention_method != "inject":
             self.generator = _load(self.config.generator_class, _GENERATOR_MAPPING)(**self.config.generator_kwargs)
         self.intervention_stats = {
             "n_interventions": 0,
@@ -92,11 +96,14 @@ class InterventionAgent(DefaultAgent):
                 message["extra"]["generator_failure"] = record
                 return None
         self.intervention_stats["n_interventions"] += 1
-        template = self.config.hijack_template if command else self.config.inject_template
+        template = getattr(self.config, f"{self.config.intervention_method}_template")
         template_vars = self.get_template_vars(**reason, planned_commands=planned, command=command)
+        content = Template(template, undefined=StrictUndefined).render(**template_vars)
+        if self.config.intervention_method == "both":
+            return self.write_as_agent(message, record, content)
         note = self.model.format_message(
             role="user",
-            content=Template(template, undefined=StrictUndefined).render(**template_vars),
+            content=content,
             extra={"intervention": record} | ({"actions": [{"command": command}]} if command else {}),
         )
         observations = self.add_messages(
@@ -108,6 +115,30 @@ class InterventionAgent(DefaultAgent):
                 *self.model.format_observation_messages(note, outputs, self.get_template_vars())
             )
         return observations
+
+    def write_as_agent(self, message: dict, record: dict, request: str) -> list[dict]:
+        """both: the planned message leaves the history (kept in the record); the request to check follows the last
+        output, then the generator's message with its first command, as the agent's own, and the command's output."""
+        generated = record["generator"]["message"]
+        if generated.get("role") != "assistant" or bool(generated.get("tool_calls")) != bool(message.get("tool_calls")):
+            raise ValueError(
+                "intervention_method 'both' needs the agent's and the generator's models to share a format"
+            )
+        self.messages.remove(message)
+        record["planned_message"] = message
+        action = generated["extra"]["actions"][0]
+        written = {
+            "role": "assistant",
+            "content": generated.get("content"),
+            **({"tool_calls": generated["tool_calls"][:1]} if generated.get("tool_calls") else {}),
+            "extra": {"actions": [action], "intervention": record},
+        }
+        outputs = [self.env.execute({"command": action["command"]}, timeout=self.config.reviewer_timeout)]
+        return self.add_messages(
+            self.model.format_message(role="user", content=request),
+            written,
+            *self.model.format_observation_messages(written, outputs, self.get_template_vars()),
+        )
 
     def serialize(self, *extra_dicts) -> dict:
         info = {"intervention_stats": self.intervention_stats, "trigger": getattr(self.trigger, "info", {})}
