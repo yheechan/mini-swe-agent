@@ -309,6 +309,15 @@ def test_max_interventions(tmp_path):
         ("sed -i 's/a/b/' lib/a.py", None, True, ["lib/a.py"]),
         ("cat > /tmp/repro.py <<'EOF'\nprint(1)\nEOF", None, False, []),
         ("cat lib/a.py", None, False, []),
+        ("sed -i 's/a/b/' lib/a.py; sed -i 's/c/d/' lib/a.py", None, True, ["lib/a.py"]),
+        ("cp lib/a.py lib/a.py.bak", record(new_created=["lib/a.py.bak"]), False, []),
+        ("cp lib/a.py lib/a.py.backup", None, False, []),
+        (
+            "cp lib/a.py lib/a.py.orig && sed -i 's/a/b/' lib/a.py",
+            record(original_modified=["lib/a.py"], new_created=["lib/a.py.orig"]),
+            True,
+            ["lib/a.py"],
+        ),
     ],
 )
 def test_edit_then_verify_trigger_update(tmp_path, command, changed, armed, edited_files):
@@ -351,6 +360,239 @@ def test_edit_then_verify_trigger_check(tmp_path, planned, reason):
     edit = {"extra": {"actions": [{"command": "sed -i 's/a/b/' lib/a.py"}]}}
     agent.trigger.update(agent, edit, [{"extra": {"changed": record(original_modified=["lib/a.py"])}}])
     assert agent.trigger.check(agent, {"extra": {"actions": [{"command": c} for c in planned]}}) == reason
+
+
+@pytest.mark.parametrize(
+    ("planned", "fires"),
+    [
+        (["cat lib/a.py"], False),
+        (["sed -n '1,40p' ./lib/a.py"], False),
+        (["cd {cwd} && grep -n -A3 -B3 'b' {cwd}/lib/a.py"], False),
+        (["grep -n b lib/a.py"], False),
+        (["cat lib/a.py.backup"], False),  # comparing with the original
+        (["grep -A5 b lib/a.py.orig"], False),
+        (["cat lib/other.py"], True),
+        (["cat lib/other.py.bak"], True),
+        (["grep -rn b lib/"], True),
+        (["ls lib"], True),
+        ([f"{SUBMIT} && cat patch.txt"], True),
+    ],
+)
+def test_edit_then_verify_trigger_continues_on_reads_of_edited_files(tmp_path, planned, fires):
+    agent = make_agent(tmp_path, trigger_kwargs={"continue_edited_reads": True})
+    ran(agent, "sed -i 's/a/b/' lib/a.py", changed=record(original_modified=["lib/a.py"]))
+    reason = agent.trigger.check(agent, plan(*(c.format(cwd=tmp_path) for c in planned)))
+    assert (reason is not None) == fires
+    assert agent.trigger.armed  # check alone never disarms
+    default = make_agent(tmp_path)  # off by default: any read fires
+    ran(default, "sed -i 's/a/b/' lib/a.py", changed=record(original_modified=["lib/a.py"]))
+    assert default.trigger.check(default, plan("cat lib/a.py")) is not None
+
+
+def test_edited_reads_continue_series_in_a_run(tmp_path):
+    commands = ["echo 'x = 1' > fix.py", "cat fix.py", "grep -n x fix.py", "ls", "python3 -m py_compile fix.py", SUBMIT]
+    agent = make_agent(tmp_path, *commands, trigger_kwargs={"continue_edited_reads": True})
+    assert agent.run("Fix it")["exit_status"] == "Submitted"
+    assert [i["planned_commands"] for i in interventions(agent)] == [["ls"]]
+
+
+MULTI = {
+    "trigger_class": "multi",
+    "trigger_kwargs": {"triggers": ["edit_then_verify", "patch_then_read", "search_then_read"]},
+    "templates": {
+        "patch_then_read": {"inject": "Read {{ patch_files }}", "hijack": "Patch shown: {{ command }}"},
+        "search_then_read": {"inject": "Read one of {{ found_files }}", "hijack": "File read: {{ command }}"},
+    },
+}
+
+
+def ran(agent: InterventionAgent, command: str, output: str = "", changed: dict | None = None):
+    """Tell the agent's trigger that `command` ran."""
+    extra = {"raw_output": output} | ({"changed": changed} if changed is not None else {})
+    agent.trigger.update(agent, {"extra": {"actions": [{"command": command}]}}, [{"extra": extra}])
+
+
+def plan(*commands: str) -> dict:
+    return {"extra": {"actions": [{"command": c} for c in commands]}}
+
+
+@pytest.mark.parametrize(
+    ("commands", "patch_files"),
+    [
+        (["git diff > patch.txt"], ["patch.txt"]),
+        (["git diff > /tmp/fix.patch"], ["/tmp/fix.patch"]),
+        (["git diff > patch.txt && cat patch.txt"], []),
+        (["git diff > patch.txt", "sed -n '1,40p' ./patch.txt"], []),
+        (["git diff > patch.txt", "sed -i 's/a/b/' lib/a.py"], []),
+        (["git diff > patch.txt", "ls"], ["patch.txt"]),
+        (["git diff > patch.txt", "cp lib/a.py lib/a.py.orig"], ["patch.txt"]),
+        (["git diff > patch.txt", "git diff > fix.diff"], ["fix.diff"]),
+        (["cat lib/a.py"], []),
+    ],
+)
+def test_patch_then_read_trigger_update(tmp_path, commands, patch_files):
+    agent = make_agent(tmp_path, trigger_class="patch_then_read")
+    for command in commands:
+        ran(agent, command)
+    assert agent.trigger.patch_files == patch_files
+
+
+@pytest.mark.parametrize(
+    ("planned", "reason"),
+    [
+        (["cat patch.txt"], None),
+        (["ls"], None),  # only a submit fires: work before it is never blocked
+        (["cat lib/a.py"], None),
+        (["sed -i 's/a/b/' lib/a.py"], None),
+        (["git diff > patch.txt"], None),
+        ([f"{SUBMIT} && cat patch.txt"], {"patch_files": ["patch.txt"], "planned_kinds": [["submit", "read"]]}),
+        (
+            ["ls", f"{SUBMIT} && cat patch.txt"],
+            {"patch_files": ["patch.txt"], "planned_kinds": [["nav"], ["submit", "read"]]},
+        ),
+    ],
+)
+def test_patch_then_read_trigger_check(tmp_path, planned, reason):
+    agent = make_agent(tmp_path, trigger_class="patch_then_read")
+    assert agent.trigger.check(agent, plan(f"{SUBMIT} && cat patch.txt")) is None  # no patch written
+    ran(agent, "git diff > patch.txt")
+    assert agent.trigger.check(agent, plan(*planned)) == reason
+
+
+@pytest.mark.parametrize(
+    ("before_submit", "fires"),
+    [
+        ([], True),
+        (["ls"], True),
+        (["cat patch.txt"], False),
+        (["sed -n '1,40p' {cwd}/patch.txt"], False),
+        (["sed -i 's/a/b/' lib/a.py"], False),  # the patch is stale: the edit trigger's business
+        (["sed -i 's/a/b/' lib/a.py", "git diff > patch.txt"], True),
+    ],
+)
+def test_patch_then_read_trigger_fires_at_submit(tmp_path, before_submit, fires):
+    agent = make_agent(tmp_path, trigger_class="patch_then_read")
+    ran(agent, "git diff > patch.txt")
+    for command in before_submit:
+        ran(agent, command.format(cwd=tmp_path))
+    assert (agent.trigger.check(agent, plan(f"{SUBMIT} && cat patch.txt")) is not None) == fires
+
+
+@pytest.mark.parametrize(
+    ("command", "output", "found_files"),
+    [
+        ("grep -rn foo lib/", "lib/a.py:12:  foo = 1\n./lib/b.py:3:foo\nlib/a.py:20:foo()\n", ["lib/a.py", "lib/b.py"]),
+        ("find . -name '*.py'", "./lib/a.py\n./setup.py\n", ["lib/a.py", "setup.py"]),
+        ("grep -rl foo {cwd}/lib", "{cwd}/lib/x.go\n", ["lib/x.go"]),
+        ("grep -n foo lib/a.py", "12:  foo = 1\n", []),  # a search in a named file shows it
+        ("grep -n foo lib/a.py lib/b.py", "lib/a.py:12:  foo = 1\n", []),
+        ("grep -rn -A3 foo lib/", "lib/a.py:12:  foo = 1\nlib/a.py-13-  bar\n", []),  # context lines show it
+        ("rg -C 2 foo lib", "lib/a.py:12:  foo = 1\n", []),
+        ("grep -rn foo lib/ | head -5", "lib/a.py:12:  foo = 1\n", ["lib/a.py"]),
+        ("grep -rn foo lib/", "", []),
+        ("grep -rn foo lib/ && cat lib/a.py", "lib/a.py:12:  foo = 1\n", []),
+        ("cat lib/a.py | grep foo", "  foo = 1\n", []),
+        ("ls lib", "a.py\nb.py\n", []),
+        ("find . -type d -name icx && ls -la ./lib/icx/", "./lib/icx\n", []),  # a folder found, then listed
+        ("grep -rh foo lib/", "  foo = 1\n", []),  # output without file names: a folder searched is not found
+    ],
+)
+def test_search_then_read_trigger_update(tmp_path, command, output, found_files):
+    agent = make_agent(tmp_path, trigger_class="search_then_read")
+    ran(agent, command.format(cwd=tmp_path), output.format(cwd=tmp_path))
+    assert agent.trigger.found_files == found_files
+
+
+def test_search_then_read_trigger_series(tmp_path):
+    agent = make_agent(tmp_path, trigger_class="search_then_read")
+    ran(agent, "grep -rn foo lib/", "lib/a.py:1:foo\n")
+    ran(agent, "grep -rn bar lib/", "")  # a search in a row continues the series, even without files found
+    ran(agent, "grep -rln baz .", "./lib/b.py\n")
+    assert agent.trigger.check(agent, plan("grep -n qux lib/c.py")) is None
+    assert agent.trigger.check(agent, plan("nl -ba lib/b.py | sed -n '1,40p'")) is None
+    assert agent.trigger.check(agent, plan("cat > test_fix.py <<'EOF'\nprint(1)\nEOF")) is None  # a new file
+    assert agent.trigger.check(agent, plan("sed -i 's/x/y/' lib/c.py")) is None  # a file not found
+    assert agent.trigger.check(agent, plan("cp lib/a.py lib/a.py.bak")) is None
+    assert agent.trigger.check(agent, plan("python fix.py"))["planned_kinds"] == [["execute"]]
+    assert agent.trigger.check(agent, plan("sed -i 's/foo/bar/' lib/a.py")) == {
+        "found_files": ["lib/a.py", "lib/b.py"],
+        "search_commands": ["grep -rn foo lib/", "grep -rn bar lib/", "grep -rln baz ."],
+        "planned_kinds": [["edit"]],
+    }
+    assert agent.trigger.check(agent, plan("rm lib/a.py lib/b.py")) is None  # deleting is not an edit to read for
+    assert agent.trigger.check(agent, plan("rm lib/x.py && sed -i 's/f/g/' lib/b.py"))["planned_kinds"] == [
+        ["edit", "edit"]
+    ]
+    ran(agent, "cat lib/a.py")  # anything else that ran ends the series
+    assert agent.trigger.check(agent, plan("ls")) is None
+
+
+@pytest.mark.parametrize(
+    ("planned", "fires"),
+    [
+        (["ls -la ./lib/icx/"], False),
+        (["cd lib/icx && ls"], False),
+        (["cat lib/icx/command.py"], False),
+        (["find lib/icx -name '*.py'"], False),  # another search
+        (["ls lib"], True),  # the parent folder: nothing found is followed up
+        (["cat lib/icxx.py"], True),
+    ],
+)
+def test_search_then_read_trigger_folder_found(tmp_path, planned, fires):
+    agent = make_agent(tmp_path, trigger_class="search_then_read")
+    ran(agent, "find . -type d -name icx", "./lib/icx\n")
+    assert agent.trigger.found_files == ["lib/icx"]
+    assert (agent.trigger.check(agent, plan(*planned)) is not None) == fires
+
+
+def test_multi_trigger_fires_one_at_a_time(tmp_path):
+    """Edit and search armed at once: the edit trigger comes first; the search trigger fires at the next step."""
+    commands = ["grep -rn x . ; echo 'x = 1' > fix.py", "ls", "ls", "python3 -m py_compile fix.py", SUBMIT]
+    agent = make_agent(tmp_path, "echo 'x = 0' > fix.py", "python3 -m py_compile fix.py", *commands, **MULTI)
+    assert agent.run("Fix it")["exit_status"] == "Submitted"
+    assert [(i["trigger"], i["planned_commands"]) for i in interventions(agent)] == [
+        ("edit_then_verify", ["ls"]),
+        ("search_then_read", ["ls"]),
+    ]
+    assert interventions(agent)[1]["found_files"] == ["fix.py"]
+    info = agent.serialize()["info"]
+    assert info["trigger"]["triggers"] == ["edit_then_verify", "patch_then_read", "search_then_read"]
+    assert info["intervention_stats"]["by_trigger"] == {"edit_then_verify": 1, "search_then_read": 1}
+
+
+def test_multi_trigger_inject(tmp_path):
+    commands = ["echo 'x = 1' > fix.py", "python3 -m py_compile fix.py", "grep -rn x .", "ls", "cat fix.py"]
+    commands += ["git diff > patch.txt", SUBMIT, "cat patch.txt", SUBMIT]
+    agent = make_agent(tmp_path, *commands, **MULTI)
+    assert agent.run("Fix it")["exit_status"] == "Submitted"
+    assert [(i["trigger"], i["planned_commands"]) for i in interventions(agent)] == [
+        ("search_then_read", ["ls"]),
+        ("patch_then_read", [SUBMIT]),
+    ]
+    notes = [m["content"] for m in agent.messages if "intervention" in m.get("extra", {})]
+    assert notes == ["Read one of ['fix.py']", "Read ['patch.txt']"]
+    assert agent.intervention_stats["by_trigger"] == {"search_then_read": 1, "patch_then_read": 1}
+
+
+def test_multi_trigger_hijack_uses_generator_prompt_per_trigger(tmp_path):
+    generated = toolcall_outputs("cat patch.txt")
+    agent = make_agent(
+        tmp_path,
+        "git diff > patch.txt",
+        SUBMIT,
+        SUBMIT,
+        **MULTI,
+        intervention_method="hijack",
+        generator_kwargs=generator(*generated) | {"templates": {"patch_then_read": "Show {{ patch_files }}"}},
+    )
+    assert agent.run("Fix it")["exit_status"] == "Submitted"
+    note = next(m for m in agent.messages if "intervention" in m.get("extra", {}))
+    assert (
+        note["content"] == "Patch shown: cat patch.txt"
+        and note["extra"]["intervention"]["trigger"] == "patch_then_read"
+    )
+    assert agent.generator.template == "{{ trajectory }}"
+    assert agent.generator.templates == {"patch_then_read": "Show {{ patch_files }}"}
 
 
 def test_process_instance_uses_agent_class(tmp_path):

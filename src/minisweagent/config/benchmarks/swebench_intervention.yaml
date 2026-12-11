@@ -15,6 +15,13 @@
 #         model_class: openrouter
 #         model_name: anthropic/<model>
 # For swebench-single, use --agent-class interactive_intervention to watch the interventions.
+# More trigger points (design doc section 17), all three at once:
+#   -c agent.trigger_class=multi
+#   -c 'agent.trigger_kwargs={"triggers": ["edit_then_verify", "patch_then_read", "search_then_read"]}'
+# patch_then_read: the agent submits a patch file it wrote and has not read since (only a submit fires);
+# search_then_read: the agent searched and next neither searches again nor reads a file the search found.
+# Their prompts are in `templates` (agent) and `generator_kwargs.templates` (the generator's); edit_then_verify
+# keeps the *_template fields.
 agent:
   agent_class: intervention
   trigger_class: edit_then_verify
@@ -52,6 +59,45 @@ agent:
     ```
     Its output follows. FAIL means code you already wrote is wrong; TODO lists requirements you have not addressed yet.
     </intervention>
+  templates:
+    patch_then_read:
+      inject: |
+        <intervention>
+        Your submission was not executed: you are submitting the patch file {{ patch_files | join(", ") }} without having read it.
+        Your next command must print it in full (e.g. cat {{ patch_files[0] }}). Then check that it contains every change you intend and nothing else: no reproduction or debug scripts, no backup files, no unrelated changes. Fix it if needed, then submit again.
+        </intervention>
+      both: |
+        <intervention>
+        Before submitting the patch file {{ patch_files | join(", ") }}, read it: you have not read it yet.
+        Your next command must print it in full (e.g. cat {{ patch_files[0] }}). Then check that it contains every change you intend and nothing else: no reproduction or debug scripts, no backup files, no unrelated changes. Fix it if needed, then submit again.
+        </intervention>
+      hijack: |
+        <intervention>
+        Your submission was not executed. Before you submit, a reviewer printed your patch file:
+        ```bash
+        {{ command }}
+        ```
+        Its output follows. Check that it contains every change you intend and nothing else: no reproduction or debug scripts, no backup files, no unrelated changes. Fix it if needed, then submit again.
+        </intervention>
+    search_then_read:
+      inject: |
+        <intervention>
+        Your planned command was not executed: your search found {{ found_files | join(", ") }}, and you have not read any of these files yet.
+        Your next command must read the relevant part of the most relevant one, around the matching lines (e.g. sed -n '<start>,<end>p' <file>, at most 200 lines).
+        </intervention>
+      both: |
+        <intervention>
+        Your search found {{ found_files | join(", ") }}, and you have not read any of these files yet.
+        Your next command must read the relevant part of the most relevant one, around the matching lines (e.g. sed -n '<start>,<end>p' <file>, at most 200 lines).
+        </intervention>
+      hijack: |
+        <intervention>
+        Your planned command was not executed. A reviewer read the relevant part of a file your search found:
+        ```bash
+        {{ command }}
+        ```
+        Its output follows.
+        </intervention>
   generator_class: model
   generator_kwargs:
     template: |
@@ -68,3 +114,20 @@ agent:
       <trajectory>
       {{ trajectory }}
       </trajectory>
+    templates:
+      patch_then_read: |
+        Below is a coding agent's trajectory. The task requirements are in the first user message.
+        The agent is about to submit its patch file {{ patch_files | join(", ") }} and has not read it yet.
+        Write ONE bash command that prints that patch file in full. Respond with one bash tool call that contains only the command.
+
+        <trajectory>
+        {{ trajectory }}
+        </trajectory>
+      search_then_read: |
+        Below is a coding agent's trajectory. The task requirements are in the first user message.
+        The agent's last search found {{ found_files | join(", ") }}, and it has not read any of these files yet.
+        Write ONE bash command that reads the part of the most relevant found file that the agent needs next for its task, around the matching lines, at most 200 lines (e.g. sed -n '<start>,<end>p' <file>). Write no files. Respond with one bash tool call that contains only the command.
+
+        <trajectory>
+        {{ trajectory }}
+        </trajectory>
