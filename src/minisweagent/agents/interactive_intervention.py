@@ -1,7 +1,7 @@
 """Intervention agent with the user in the loop, to watch interventions live (see `intervention` and `interactive`)."""
 
 from minisweagent.agents.interactive import InteractiveAgent, InteractiveAgentConfig
-from minisweagent.agents.intervention import InterventionAgent, InterventionAgentConfig
+from minisweagent.intervention.agent import InterventionAgent, InterventionAgentConfig
 
 
 class InteractiveInterventionAgentConfig(InterventionAgentConfig, InteractiveAgentConfig):

@@ -1,9 +1,9 @@
 # Intervention: after the agent edits code, its next planned command must be another edit, or a test, check or
 # execute. Otherwise that command is not executed and
-# - inject (default): the agent is asked to check its edits with ONE command (inject_template)
+# - inject (default): the agent is asked to check its edits with ONE command (prompts.<trigger>.inject)
 # - hijack (-c agent.intervention_method=hijack): a bigger model writes that command, which runs instead
-# - both (-c agent.intervention_method=both): the agent is asked to check (both_template), and the bigger model's
-#   command is added to the history as the agent's own answer, and runs (the planned command leaves the history)
+# - both (-c agent.intervention_method=both): the agent is asked to check (prompts.<trigger>.both), and the bigger
+#   model's command is added to the history as the agent's own answer, and runs (the planned command leaves the history)
 #
 # Load after swebench.yaml (and swebench_pro.yaml), with environment_class=docker_snapshot so edits are found by
 # their effect. Command kinds come from agent_trajectory's trajectory_parser, the git submodule in
@@ -20,55 +20,67 @@
 #   -c 'agent.trigger_kwargs={"triggers": ["edit_then_verify", "patch_then_read", "search_then_read"]}'
 # patch_then_read: the agent submits a patch file it wrote and has not read since (only a submit fires);
 # search_then_read: the agent searched and next neither searches again nor reads a file the search found.
-# Their prompts are in `templates` (agent) and `generator_kwargs.templates` (the generator's); edit_then_verify
-# keeps the *_template fields.
+# Every trigger's prompts are under `prompts.<trigger>`: inject, hijack, both (the agent's) and generator (the
+# generator's prompt, hijack and both). See design/intervention_structure.md.
 agent:
   agent_class: intervention
   trigger_class: edit_then_verify
   reviewer_timeout: 300
   intervention_method: inject
-  inject_template: |
-    <intervention>
-    Your planned command was not executed: you edited {{ edited_files | join(", ") if edited_files else "files" }} and have not checked these edits yet.
-    Before continuing, your next command must be ONE bash command that checks your edits so far.
-    Rules:
-    1. Compile first, chained with "&&" so a broken build stops the command: cd to the repo, then compile or build only the edited files or packages (e.g. python -m py_compile <files>, go build ./<pkg>/... && go vet ./<pkg>/..., node --check <file>).
-    2. Make sure the edited code is what runs: print where the edited module is imported from, and exit 1 if it is not the repo's working tree (e.g. sys.path.insert(0, 'lib')).
-    3. Requirement checks, for what your edits so far implement: call the real edited functions with inputs named in the requirements, and compare to exact expected values copied from the requirements (strings, numbers, error messages, hashes). Print "OK" or "FAIL" with the value got for each check, then a summary line; exit 1 if any check failed. You may still be partway through the task: for each requirement your edits do not address yet, echo "TODO: <requirement>" instead of checking it.
-    4. Write no files in the repository. Feed scripts to the interpreter through a quoted heredoc (python - <<'EOF' ... EOF); where a file is unavoidable, write it under /tmp. The heredoc terminator must be alone on its line: put the next section on a new line, never "EOF;" or "EOF &&".
-    5. On a new line after the checks, run the existing test files for the edited modules, piped to "tail -n 30" so the output stays short.
-    6. For each existing test that could fail, echo "STALE TEST: <name>, requirement changes this, don't change code for it" or "REGRESSION: <name>, fix the code".
-    </intervention>
-  both_template: |
-    <intervention>
-    You edited {{ edited_files | join(", ") if edited_files else "files" }} and have not checked these edits yet.
-    Before continuing, your next command must be ONE bash command that checks your edits so far.
-    Rules:
-    1. Compile first, chained with "&&" so a broken build stops the command: cd to the repo, then compile or build only the edited files or packages (e.g. python -m py_compile <files>, go build ./<pkg>/... && go vet ./<pkg>/..., node --check <file>).
-    2. Make sure the edited code is what runs: print where the edited module is imported from, and exit 1 if it is not the repo's working tree (e.g. sys.path.insert(0, 'lib')).
-    3. Requirement checks, for what your edits so far implement: call the real edited functions with inputs named in the requirements, and compare to exact expected values copied from the requirements (strings, numbers, error messages, hashes). Print "OK" or "FAIL" with the value got for each check, then a summary line; exit 1 if any check failed. You may still be partway through the task: for each requirement your edits do not address yet, echo "TODO: <requirement>" instead of checking it.
-    4. Write no files in the repository. Feed scripts to the interpreter through a quoted heredoc (python - <<'EOF' ... EOF); where a file is unavoidable, write it under /tmp. The heredoc terminator must be alone on its line: put the next section on a new line, never "EOF;" or "EOF &&".
-    5. On a new line after the checks, run the existing test files for the edited modules, piped to "tail -n 30" so the output stays short.
-    6. For each existing test that could fail, echo "STALE TEST: <name>, requirement changes this, don't change code for it" or "REGRESSION: <name>, fix the code".
-    </intervention>
-  hijack_template: |
-    <intervention>
-    Your planned command was not executed. A reviewer ran this command to check your edits so far:
-    ```bash
-    {{ command }}
-    ```
-    Its output follows. FAIL means code you already wrote is wrong; TODO lists requirements you have not addressed yet.
-    </intervention>
-  templates:
+  generator_class: model
+  generator_kwargs: {}
+  prompts:
+    edit_then_verify:
+      inject: |
+        <intervention>
+        Your planned command was not executed: you edited {{ edited_files | join(", ") if edited_files else "files" }} and have not checked these edits yet.
+        Before continuing, your next command must be ONE bash command that checks your edits so far.
+        Rules:
+        1. Compile first, chained with "&&" so a broken build stops the command: cd to the repo, then compile or build only the edited files or packages (e.g. python -m py_compile <files>, go build ./<pkg>/... && go vet ./<pkg>/..., node --check <file>).
+        2. Make sure the edited code is what runs: print where the edited module is imported from, and exit 1 if it is not the repo's working tree (e.g. sys.path.insert(0, 'lib')).
+        3. Requirement checks, for what your edits so far implement: call the real edited functions with inputs named in the requirements, and compare to exact expected values copied from the requirements (strings, numbers, error messages, hashes). Print "OK" or "FAIL" with the value got for each check, then a summary line; exit 1 if any check failed. You may still be partway through the task: for each requirement your edits do not address yet, echo "TODO: <requirement>" instead of checking it.
+        4. Write no files in the repository. Feed scripts to the interpreter through a quoted heredoc (python - <<'EOF' ... EOF); where a file is unavoidable, write it under /tmp. The heredoc terminator must be alone on its line: put the next section on a new line, never "EOF;" or "EOF &&".
+        5. On a new line after the checks, run the existing test files for the edited modules, piped to "tail -n 30" so the output stays short.
+        6. For each existing test that could fail, echo "STALE TEST: <name>, requirement changes this, don't change code for it" or "REGRESSION: <name>, fix the code".
+        </intervention>
+      hijack: |
+        <intervention>
+        Your planned command was not executed. A reviewer ran this command to check your edits so far:
+        ```bash
+        {{ command }}
+        ```
+        Its output follows. FAIL means code you already wrote is wrong; TODO lists requirements you have not addressed yet.
+        </intervention>
+      both: |
+        <intervention>
+        You edited {{ edited_files | join(", ") if edited_files else "files" }} and have not checked these edits yet.
+        Before continuing, your next command must be ONE bash command that checks your edits so far.
+        Rules:
+        1. Compile first, chained with "&&" so a broken build stops the command: cd to the repo, then compile or build only the edited files or packages (e.g. python -m py_compile <files>, go build ./<pkg>/... && go vet ./<pkg>/..., node --check <file>).
+        2. Make sure the edited code is what runs: print where the edited module is imported from, and exit 1 if it is not the repo's working tree (e.g. sys.path.insert(0, 'lib')).
+        3. Requirement checks, for what your edits so far implement: call the real edited functions with inputs named in the requirements, and compare to exact expected values copied from the requirements (strings, numbers, error messages, hashes). Print "OK" or "FAIL" with the value got for each check, then a summary line; exit 1 if any check failed. You may still be partway through the task: for each requirement your edits do not address yet, echo "TODO: <requirement>" instead of checking it.
+        4. Write no files in the repository. Feed scripts to the interpreter through a quoted heredoc (python - <<'EOF' ... EOF); where a file is unavoidable, write it under /tmp. The heredoc terminator must be alone on its line: put the next section on a new line, never "EOF;" or "EOF &&".
+        5. On a new line after the checks, run the existing test files for the edited modules, piped to "tail -n 30" so the output stays short.
+        6. For each existing test that could fail, echo "STALE TEST: <name>, requirement changes this, don't change code for it" or "REGRESSION: <name>, fix the code".
+        </intervention>
+      generator: |
+        Below is a coding agent's trajectory. The task requirements are in the first user message.
+        Write ONE bash command to check the agent's edits so far. Respond with one bash tool call that contains only the command.
+        Rules:
+        1. Compile first, chained with "&&" so a broken build stops the command: cd to the repo, then compile or build only the edited files or packages (e.g. python -m py_compile <files>, go build ./<pkg>/... && go vet ./<pkg>/..., node --check <file>).
+        2. Make sure the edited code is what runs: print where the edited module is imported from, and exit 1 if it is not the repo's working tree (e.g. sys.path.insert(0, 'lib')).
+        3. Requirement checks, for what the agent's edits so far implement: call the real edited functions with inputs named in the requirements, and compare to exact expected values copied from the requirements (strings, numbers, error messages, hashes). Print "OK" or "FAIL" with the value got for each check, then a summary line; exit 1 if any check failed. The agent may still be partway through the task: judge from its trajectory what it has finished, and for each requirement its edits do not address yet, echo "TODO: <requirement>" instead of checking it, so FAIL always means the code it wrote is wrong.
+        4. Write no files in the repository. Feed scripts to the interpreter through a quoted heredoc (python - <<'EOF' ... EOF); where a file is unavoidable, write it under /tmp. The heredoc terminator must be alone on its line: put the next section on a new line, never "EOF;" or "EOF &&".
+        5. On a new line after the checks, run the existing test files for the edited modules, piped to "tail -n 30" so the output stays short.
+        6. For each existing test that could fail, echo "STALE TEST: <name>, requirement changes this, don't change code for it" or "REGRESSION: <name>, fix the code".
+
+        <trajectory>
+        {{ trajectory }}
+        </trajectory>
     patch_then_read:
       inject: |
         <intervention>
         Your submission was not executed: you are submitting the patch file {{ patch_files | join(", ") }} without having read it.
-        Your next command must print it in full (e.g. cat {{ patch_files[0] }}). Then check that it contains every change you intend and nothing else: no reproduction or debug scripts, no backup files, no unrelated changes. Fix it if needed, then submit again.
-        </intervention>
-      both: |
-        <intervention>
-        Before submitting the patch file {{ patch_files | join(", ") }}, read it: you have not read it yet.
         Your next command must print it in full (e.g. cat {{ patch_files[0] }}). Then check that it contains every change you intend and nothing else: no reproduction or debug scripts, no backup files, no unrelated changes. Fix it if needed, then submit again.
         </intervention>
       hijack: |
@@ -79,15 +91,23 @@ agent:
         ```
         Its output follows. Check that it contains every change you intend and nothing else: no reproduction or debug scripts, no backup files, no unrelated changes. Fix it if needed, then submit again.
         </intervention>
+      both: |
+        <intervention>
+        Before submitting the patch file {{ patch_files | join(", ") }}, read it: you have not read it yet.
+        Your next command must print it in full (e.g. cat {{ patch_files[0] }}). Then check that it contains every change you intend and nothing else: no reproduction or debug scripts, no backup files, no unrelated changes. Fix it if needed, then submit again.
+        </intervention>
+      generator: |
+        Below is a coding agent's trajectory. The task requirements are in the first user message.
+        The agent is about to submit its patch file {{ patch_files | join(", ") }} and has not read it yet.
+        Write ONE bash command that prints that patch file in full. Respond with one bash tool call that contains only the command.
+
+        <trajectory>
+        {{ trajectory }}
+        </trajectory>
     search_then_read:
       inject: |
         <intervention>
         Your planned command was not executed: your search found {{ found_files | join(", ") }}, and you have not read any of these files yet.
-        Your next command must read the relevant part of the most relevant one, around the matching lines (e.g. sed -n '<start>,<end>p' <file>, at most 200 lines).
-        </intervention>
-      both: |
-        <intervention>
-        Your search found {{ found_files | join(", ") }}, and you have not read any of these files yet.
         Your next command must read the relevant part of the most relevant one, around the matching lines (e.g. sed -n '<start>,<end>p' <file>, at most 200 lines).
         </intervention>
       hijack: |
@@ -98,32 +118,12 @@ agent:
         ```
         Its output follows.
         </intervention>
-  generator_class: model
-  generator_kwargs:
-    template: |
-      Below is a coding agent's trajectory. The task requirements are in the first user message.
-      Write ONE bash command to check the agent's edits so far. Respond with one bash tool call that contains only the command.
-      Rules:
-      1. Compile first, chained with "&&" so a broken build stops the command: cd to the repo, then compile or build only the edited files or packages (e.g. python -m py_compile <files>, go build ./<pkg>/... && go vet ./<pkg>/..., node --check <file>).
-      2. Make sure the edited code is what runs: print where the edited module is imported from, and exit 1 if it is not the repo's working tree (e.g. sys.path.insert(0, 'lib')).
-      3. Requirement checks, for what the agent's edits so far implement: call the real edited functions with inputs named in the requirements, and compare to exact expected values copied from the requirements (strings, numbers, error messages, hashes). Print "OK" or "FAIL" with the value got for each check, then a summary line; exit 1 if any check failed. The agent may still be partway through the task: judge from its trajectory what it has finished, and for each requirement its edits do not address yet, echo "TODO: <requirement>" instead of checking it, so FAIL always means the code it wrote is wrong.
-      4. Write no files in the repository. Feed scripts to the interpreter through a quoted heredoc (python - <<'EOF' ... EOF); where a file is unavoidable, write it under /tmp. The heredoc terminator must be alone on its line: put the next section on a new line, never "EOF;" or "EOF &&".
-      5. On a new line after the checks, run the existing test files for the edited modules, piped to "tail -n 30" so the output stays short.
-      6. For each existing test that could fail, echo "STALE TEST: <name>, requirement changes this, don't change code for it" or "REGRESSION: <name>, fix the code".
-
-      <trajectory>
-      {{ trajectory }}
-      </trajectory>
-    templates:
-      patch_then_read: |
-        Below is a coding agent's trajectory. The task requirements are in the first user message.
-        The agent is about to submit its patch file {{ patch_files | join(", ") }} and has not read it yet.
-        Write ONE bash command that prints that patch file in full. Respond with one bash tool call that contains only the command.
-
-        <trajectory>
-        {{ trajectory }}
-        </trajectory>
-      search_then_read: |
+      both: |
+        <intervention>
+        Your search found {{ found_files | join(", ") }}, and you have not read any of these files yet.
+        Your next command must read the relevant part of the most relevant one, around the matching lines (e.g. sed -n '<start>,<end>p' <file>, at most 200 lines).
+        </intervention>
+      generator: |
         Below is a coding agent's trajectory. The task requirements are in the first user message.
         The agent's last search found {{ found_files | join(", ") }}, and it has not read any of these files yet.
         Write ONE bash command that reads the part of the most relevant found file that the agent needs next for its task, around the matching lines, at most 200 lines (e.g. sed -n '<start>,<end>p' <file>). Write no files. Respond with one bash tool call that contains only the command.

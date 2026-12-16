@@ -1,4 +1,5 @@
 import json
+from dataclasses import asdict
 from pathlib import Path
 
 import pytest
@@ -15,7 +16,20 @@ from minisweagent.utils.serialize import recursive_merge
 
 TOOLCALL_MODEL = "minisweagent.models.test_models.DeterministicToolcallModel"
 SUBMIT = "echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT"
+PROMPTS = {
+    "inject": "Check your edits: {{ edited_files }} {{ planned_kinds }}",
+    "hijack": "A reviewer ran: {{ command }}",
+    "both": "Check now: {{ edited_files }}",
+    "generator": "{{ trajectory }}",
+}
 AGENT_CONFIG = {
+    "system_template": "You are a helpful assistant.",
+    "instance_template": "{{task}}",
+    "cost_limit": 0,
+    "prompts": {trigger: PROMPTS for trigger in ("edit_then_verify", "patch_then_read", "search_then_read")},
+}
+#: the same prompts in the fields of runs before the prompts schema
+LEGACY_CONFIG = {
     "system_template": "You are a helpful assistant.",
     "instance_template": "{{task}}",
     "cost_limit": 0,
@@ -45,7 +59,7 @@ def toolcall_outputs(*commands: str) -> list[dict]:
 
 def make_agent(tmp_path: Path, *commands: str, **config) -> InterventionAgent:
     model = DeterministicToolcallModel(outputs=toolcall_outputs(*commands))
-    return InterventionAgent(model, LocalEnvironment(cwd=str(tmp_path)), **(AGENT_CONFIG | config))
+    return InterventionAgent(model, LocalEnvironment(cwd=str(tmp_path)), **recursive_merge(AGENT_CONFIG, config))
 
 
 def interventions(agent: InterventionAgent) -> list[dict]:
@@ -64,7 +78,6 @@ def record(**paths: list[str]) -> dict:
 def generator(*outputs: dict) -> dict:
     return {
         "model": {"model_class": TOOLCALL_MODEL, "model_name": "reviewer", "outputs": list(outputs)},
-        "template": "{{ trajectory }}",
     }
 
 
@@ -74,7 +87,7 @@ class NoCommandGenerator:
     def __init__(self, *, cost: float):
         self.cost = cost
 
-    def generate(self, agent: InterventionAgent, reason: dict) -> tuple[str, dict]:
+    def generate(self, agent: InterventionAgent, template: str, reason: dict) -> tuple[str, dict]:
         extra = {"cost": self.cost, "response": {"usage": {"prompt_tokens": 7, "completion_tokens": 3}}}
         raise FormatError({"role": "user", "content": "No tool calls found", "extra": extra})
 
@@ -82,7 +95,7 @@ class NoCommandGenerator:
 class TextGenerator(NoCommandGenerator):
     """Answers in a text-based model's format, not with a tool call."""
 
-    def generate(self, agent: InterventionAgent, reason: dict) -> tuple[str, dict]:
+    def generate(self, agent: InterventionAgent, template: str, reason: dict) -> tuple[str, dict]:
         message = {"role": "assistant", "content": "```bash\nls\n```", "extra": {"actions": [{"command": "ls"}]}}
         return "ls", {"cost": self.cost, "message": message}
 
@@ -90,7 +103,7 @@ class TextGenerator(NoCommandGenerator):
 class EmptyCommandGenerator(NoCommandGenerator):
     """Gives an empty command, like a tool call with an empty argument."""
 
-    def generate(self, agent: InterventionAgent, reason: dict) -> tuple[str, dict]:
+    def generate(self, agent: InterventionAgent, template: str, reason: dict) -> tuple[str, dict]:
         return "  ", {"cost": self.cost}
 
 
@@ -118,6 +131,7 @@ def test_inject_replaces_unchecked_command(tmp_path):
         {
             "method": "inject",
             "planned_commands": ["cat fix.py"],
+            "trigger": "edit_then_verify",
             "edited_files": ["fix.py"],
             "planned_kinds": [["read"]],
         }
@@ -153,6 +167,7 @@ def test_hijack_runs_generated_command(tmp_path):
         "n_generator_failures": 0,
         "generator_calls": 1,
         "generator_cost": 1.0,
+        "by_trigger": {"edit_then_verify": 1},
     }
 
 
@@ -189,6 +204,7 @@ def test_both_writes_generated_command_as_agents_own(tmp_path):
         "n_generator_failures": 0,
         "generator_calls": 1,
         "generator_cost": 1.0,
+        "by_trigger": {"edit_then_verify": 1},
     }
 
 
@@ -243,15 +259,17 @@ def test_hijack_without_generated_command_runs_planned_command(tmp_path, generat
     assert json.loads((tmp_path / "traj.json").read_text())["messages"][4]["extra"]["generator_failure"] == {
         "method": method,
         "planned_commands": ["cat fix.py"],
+        "trigger": "edit_then_verify",
         "edited_files": ["fix.py"],
         "planned_kinds": [["read"]],
         "generator": generator_record,
     }
-    assert agent.intervention_stats == {
+    assert asdict(agent.stats) == {
         "n_interventions": 0,
         "n_generator_failures": 1,
         "generator_calls": 1,
         "generator_cost": 0.5,
+        "by_trigger": {},
     }
 
 
@@ -270,7 +288,7 @@ def test_hijack_without_generated_command_runs_planned_command(tmp_path, generat
 def test_one_intervention_per_series_of_edits(tmp_path, commands, expected):
     agent = make_agent(tmp_path, *commands, SUBMIT)
     assert agent.run("Fix it")["exit_status"] == "Submitted"
-    assert agent.intervention_stats["n_interventions"] == len(interventions(agent)) == expected
+    assert agent.stats.n_interventions == len(interventions(agent)) == expected
 
 
 def test_max_interventions(tmp_path):
@@ -399,7 +417,7 @@ def test_edited_reads_continue_series_in_a_run(tmp_path):
 MULTI = {
     "trigger_class": "multi",
     "trigger_kwargs": {"triggers": ["edit_then_verify", "patch_then_read", "search_then_read"]},
-    "templates": {
+    "prompts": {
         "patch_then_read": {"inject": "Read {{ patch_files }}", "hijack": "Patch shown: {{ command }}"},
         "search_then_read": {"inject": "Read one of {{ found_files }}", "hijack": "File read: {{ command }}"},
     },
@@ -571,7 +589,7 @@ def test_multi_trigger_inject(tmp_path):
     ]
     notes = [m["content"] for m in agent.messages if "intervention" in m.get("extra", {})]
     assert notes == ["Read one of ['fix.py']", "Read ['patch.txt']"]
-    assert agent.intervention_stats["by_trigger"] == {"search_then_read": 1, "patch_then_read": 1}
+    assert agent.stats.by_trigger == {"search_then_read": 1, "patch_then_read": 1}
 
 
 def test_multi_trigger_hijack_uses_generator_prompt_per_trigger(tmp_path):
@@ -581,9 +599,9 @@ def test_multi_trigger_hijack_uses_generator_prompt_per_trigger(tmp_path):
         "git diff > patch.txt",
         SUBMIT,
         SUBMIT,
-        **MULTI,
+        **recursive_merge(MULTI, {"prompts": {"patch_then_read": {"generator": "Show {{ patch_files }}"}}}),
         intervention_method="hijack",
-        generator_kwargs=generator(*generated) | {"templates": {"patch_then_read": "Show {{ patch_files }}"}},
+        generator_kwargs=generator(*generated),
     )
     assert agent.run("Fix it")["exit_status"] == "Submitted"
     note = next(m for m in agent.messages if "intervention" in m.get("extra", {}))
@@ -591,8 +609,7 @@ def test_multi_trigger_hijack_uses_generator_prompt_per_trigger(tmp_path):
         note["content"] == "Patch shown: cat patch.txt"
         and note["extra"]["intervention"]["trigger"] == "patch_then_read"
     )
-    assert agent.generator.template == "{{ trajectory }}"
-    assert agent.generator.templates == {"patch_then_read": "Show {{ patch_files }}"}
+    assert note["extra"]["intervention"]["generator"]["model_name"] == "reviewer"
 
 
 def test_process_instance_uses_agent_class(tmp_path):

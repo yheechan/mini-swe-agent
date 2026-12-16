@@ -9,7 +9,7 @@ Scales, for the n-gram model at history n:
 from bisect import bisect_left
 from dataclasses import dataclass
 
-from minisweagent.steering.ngram import NGramModel
+from minisweagent.intervention.triggers.surprisal.ngram import NGramModel
 
 
 class Scales:

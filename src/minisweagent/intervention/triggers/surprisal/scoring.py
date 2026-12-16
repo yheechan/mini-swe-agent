@@ -3,10 +3,10 @@
 from collections.abc import Sequence
 from dataclasses import dataclass
 
+from minisweagent.intervention.triggers.surprisal.ngram import NGramModel
+from minisweagent.intervention.triggers.surprisal.reference import Reference
+from minisweagent.intervention.triggers.surprisal.threshold import AGGREGATES, RULES, Scales
 from minisweagent.modules.anomaly_detector.src.markov import NOVEL
-from minisweagent.steering.ngram import NGramModel
-from minisweagent.steering.reference import Reference
-from minisweagent.steering.threshold import AGGREGATES, RULES, Scales
 
 
 @dataclass

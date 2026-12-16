@@ -9,17 +9,17 @@ import pytest
 from minisweagent.agents.intervention import InterventionAgent
 from minisweagent.config import get_config_from_spec
 from minisweagent.environments.local import LocalEnvironment
+from minisweagent.intervention.triggers.surprisal.embedding import FastTextEmbedder
+from minisweagent.intervention.triggers.surprisal.ngram import NGramModel
+from minisweagent.intervention.triggers.surprisal.reference import Reference
+from minisweagent.intervention.triggers.surprisal.rollback import GitCheckpoint
+from minisweagent.intervention.triggers.surprisal.scoring import StepScorer, When
+from minisweagent.intervention.triggers.surprisal.targets import Argmax, Sample, TopK
+from minisweagent.intervention.triggers.surprisal.units import UnitExtractor
 from minisweagent.models.test_models import DeterministicToolcallModel
 from minisweagent.modules.anomaly_detector.src.markov import NOVEL, ReferenceModel
 from minisweagent.modules.sfg_constructor.src.construct import Clusterer, to_reference_graph
 from minisweagent.modules.sfg_constructor.src.trajectories import Step, with_action_onehot
-from minisweagent.steering.embedding import FastTextEmbedder
-from minisweagent.steering.ngram import NGramModel
-from minisweagent.steering.reference import Reference
-from minisweagent.steering.rollback import GitCheckpoint
-from minisweagent.steering.scoring import StepScorer, When
-from minisweagent.steering.targets import Argmax, Sample, TopK
-from minisweagent.steering.units import UnitExtractor
 from minisweagent.utils.serialize import recursive_merge
 from tests.agents.test_intervention import AGENT_CONFIG, SUBMIT, TOOLCALL_MODEL, interventions, toolcall_outputs
 

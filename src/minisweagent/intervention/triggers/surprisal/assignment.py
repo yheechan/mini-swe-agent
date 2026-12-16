@@ -2,11 +2,11 @@
 the symbol over the reference's command list, then the embedding; the most similar centre above the assignment
 threshold, or NOVEL (-1)."""
 
+from minisweagent.intervention.triggers.surprisal.embedding import FastTextEmbedder
+from minisweagent.intervention.triggers.surprisal.reference import Reference
+from minisweagent.intervention.triggers.surprisal.units import Unit
 from minisweagent.modules.sfg_constructor.src.construct import assign_to_clusters
 from minisweagent.modules.sfg_constructor.src.trajectories import Step, with_action_onehot
-from minisweagent.steering.embedding import FastTextEmbedder
-from minisweagent.steering.reference import Reference
-from minisweagent.steering.units import Unit
 
 
 class ClusterAssigner:

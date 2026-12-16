@@ -16,15 +16,15 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from minisweagent.agents.default import DefaultAgent
-from minisweagent.agents.intervention import ParsedTrigger
+from minisweagent.intervention.triggers.base import ParsedTrigger
+from minisweagent.intervention.triggers.surprisal.assignment import ClusterAssigner
+from minisweagent.intervention.triggers.surprisal.embedding import FastTextEmbedder
+from minisweagent.intervention.triggers.surprisal.reference import Reference, locate
+from minisweagent.intervention.triggers.surprisal.rollback import GitCheckpoint
+from minisweagent.intervention.triggers.surprisal.scoring import StepScorer, When
+from minisweagent.intervention.triggers.surprisal.targets import SELECTORS, TARGETS
+from minisweagent.intervention.triggers.surprisal.units import Unit, UnitExtractor
 from minisweagent.modules.anomaly_detector.src.markov import NOVEL
-from minisweagent.steering.assignment import ClusterAssigner
-from minisweagent.steering.embedding import FastTextEmbedder
-from minisweagent.steering.reference import Reference, locate
-from minisweagent.steering.rollback import GitCheckpoint
-from minisweagent.steering.scoring import StepScorer, When
-from minisweagent.steering.targets import SELECTORS, TARGETS
-from minisweagent.steering.units import Unit, UnitExtractor
 
 
 @dataclass
@@ -191,7 +191,6 @@ class SurprisalTrigger(ParsedTrigger):
         planned = step["units"][0].symbol
         target, chosen = self.selector.select(dict(by_symbol), planned)
         return {
-            "trigger": "surprisal",
             "score": round(step["value"], 4),
             "threshold": self.scorer.cutoff,
             "previous_symbol": self.reference.symbols.get(self.history[-1], "novel") if self.history else None,

@@ -15,11 +15,6 @@ agent:
   reviewer_timeout: 300         # seconds for the generator's command
   trigger_class: surprisal
   trigger_kwargs:
-    # --- the reference (agent_trajectory_outputs, read only)
-    reference_root: ~/research/agent_trajectory_outputs/reference_cluster_and_graph/pro/strong/fasttext/atropos_kind/intra_model/intra_subject/kfold10/repeat_0/at_0.8/mt_0.99/20261111_mini_v2.4.6_gpt-5.4-xhigh
-    split: ~/research/agent_trajectory_outputs/splits/pro/strong/20261111_mini_v2.4.6_gpt-5.4-xhigh/kfold10/repeat_0.json
-    source: atropos_kind        # the one-hot keyword: the unit's kind (kind_symbol)
-    fasttext_model: ~/research/pretrained_models/cc.en.300.bin   # loaded once per process (~7 GB)
     # instance_id: <id>         # single runs only; batch runs know it
     # --- the score
     alpha: 1.0                  # smoothing of P(j | h), as anomaly_detector
@@ -82,33 +77,8 @@ agent:
         description: write the submission patch
         inject: write your changes into the submission patch (git diff -- <changed files> > patch.txt), then read it
         generator: writes the agent's changes to the source files into patch.txt (git diff -- <files> > patch.txt) and prints it
-  inject_template: |
-    <intervention>
-    Your planned command was not executed: {{ previous_symbol or "the start" }} → {{ planned_symbol }} is unusual at this point. Agents that solved similar tasks in this repository most often {{ target_text.description }} here (p = {{ target_probability }}).
-    Your next command must be ONE bash command that does this: {{ target_text.inject }}.
-    </intervention>
-  both_template: |
-    <intervention>
-    Agents that solved similar tasks in this repository most often {{ target_text.description }} at this point (p = {{ target_probability }}).
-    Your next command must be ONE bash command that does this: {{ target_text.inject }}.
-    </intervention>
-  hijack_template: |
-    <intervention>
-    Your planned command was not executed: {{ previous_symbol or "the start" }} → {{ planned_symbol }} is unusual at this point. Agents that solved similar tasks in this repository most often {{ target_text.description }} here. A reviewer ran this command for you:
-    ```bash
-    {{ command }}
-    ```
-    Its output follows.
-    </intervention>
   generator_class: model
   generator_kwargs:
-    template: |
-      You are reviewing a software engineering agent working on a task in a repository. Its trajectory so far (JSON list of messages; the first is the task):
-      {{ trajectory }}
-
-      The agent's next step would have been unusual. Agents that solved similar tasks in this repository most often {{ target_text.description }} at this point.
-      Write ONE bash command, to run in the agent's environment, that {{ target_text.generator }}. Base it on the task and on what the agent has done so far.
-      Respond with one bash tool call that contains only the command.
     model:                      # the generator (hijack, both); API keys come from the environment
       model_name: openai/gpt-5.4
       model_class: openrouter
@@ -122,3 +92,32 @@ agent:
           order: [openai/flex]
           allow_fallbacks: false
         parallel_tool_calls: false
+  # the intervention's texts (they get the reason: previous_symbol, planned_symbol, target, target_probability,
+  # target_text, distribution, ...; hijack and both also the generator's `command`, the generator's prompt `trajectory`)
+  prompts:
+    surprisal:
+      inject: |
+        <intervention>
+        Your planned command was not executed: {{ previous_symbol or "the start" }} → {{ planned_symbol }} is unusual at this point. Agents that solved similar tasks in this repository most often {{ target_text.description }} here (p = {{ target_probability }}).
+        Your next command must be ONE bash command that does this: {{ target_text.inject }}.
+        </intervention>
+      both: |
+        <intervention>
+        Agents that solved similar tasks in this repository most often {{ target_text.description }} at this point (p = {{ target_probability }}).
+        Your next command must be ONE bash command that does this: {{ target_text.inject }}.
+        </intervention>
+      hijack: |
+        <intervention>
+        Your planned command was not executed: {{ previous_symbol or "the start" }} → {{ planned_symbol }} is unusual at this point. Agents that solved similar tasks in this repository most often {{ target_text.description }} here. A reviewer ran this command for you:
+        ```bash
+        {{ command }}
+        ```
+        Its output follows.
+        </intervention>
+      generator: |
+        You are reviewing a software engineering agent working on a task in a repository. Its trajectory so far (JSON list of messages; the first is the task):
+        {{ trajectory }}
+
+        The agent's next step would have been unusual. Agents that solved similar tasks in this repository most often {{ target_text.description }} at this point.
+        Write ONE bash command, to run in the agent's environment, that {{ target_text.generator }}. Base it on the task and on what the agent has done so far.
+        Respond with one bash tool call that contains only the command.
