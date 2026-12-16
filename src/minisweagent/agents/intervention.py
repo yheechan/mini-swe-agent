@@ -75,8 +75,26 @@ class InterventionAgent(DefaultAgent):
             if (observations := self.intervene(message, reason)) is not None:
                 return observations
         observations = super().execute_actions(message)
+        if not limited and hasattr(self.trigger, "check_after"):
+            if (reason := self.trigger.check_after(self, message, observations)) is not None:
+                return self.undo(message, observations, reason)
         self.trigger.update(self, message, observations)
         return observations
+
+    def undo(self, message: dict, observations: list[dict], reason: dict) -> list[dict]:
+        """The trigger undid the step that ran (`check_after`): its outputs leave the history (kept in the record)
+        and the agent intervenes as if the step had not run."""
+        del self.messages[len(self.messages) - len(observations) :]
+        self.trigger.intervened()
+        reason = reason | {"undone_observations": observations}
+        if (added := self.intervene(message, reason)) is not None:
+            return added
+        return self.add_messages(*self.model.format_observation_messages(message, [], self.get_template_vars()))
+
+    def _follow(self, message: dict, observations: list[dict]) -> None:
+        """Let a trigger that asks for it (`follows_interventions`) see the generator's command that ran."""
+        if getattr(self.trigger, "follows_interventions", False):
+            self.trigger.update(self, message, observations)
 
     def intervene(self, message: dict, reason: dict) -> list[dict] | None:
         """Add the intervention instead of running the planned commands.
@@ -122,9 +140,11 @@ class InterventionAgent(DefaultAgent):
         )
         if command:
             outputs = [self.env.execute({"command": command}, timeout=self.config.reviewer_timeout)]
-            observations += self.add_messages(
+            outputs = self.add_messages(
                 *self.model.format_observation_messages(note, outputs, self.get_template_vars())
             )
+            self._follow(note, outputs)
+            observations += outputs
         return observations
 
     def write_as_agent(self, message: dict, record: dict, request: str) -> list[dict]:
@@ -145,11 +165,13 @@ class InterventionAgent(DefaultAgent):
             "extra": {"actions": [action], "intervention": record},
         }
         outputs = [self.env.execute({"command": action["command"]}, timeout=self.config.reviewer_timeout)]
-        return self.add_messages(
+        added = self.add_messages(
             self.model.format_message(role="user", content=request),
             written,
             *self.model.format_observation_messages(written, outputs, self.get_template_vars()),
         )
+        self._follow(written, added[2:])
+        return added
 
     def serialize(self, *extra_dicts) -> dict:
         info = {"intervention_stats": self.intervention_stats, "trigger": getattr(self.trigger, "info", {})}
@@ -474,6 +496,7 @@ _TRIGGER_MAPPING = {
     "patch_then_read": f"{__name__}.PatchThenReadTrigger",
     "search_then_read": f"{__name__}.SearchThenReadTrigger",
     "multi": f"{__name__}.MultiTrigger",
+    "surprisal": "minisweagent.steering.trigger.SurprisalTrigger",
 }
 _GENERATOR_MAPPING = {"model": f"{__name__}.ModelCommandGenerator"}
 

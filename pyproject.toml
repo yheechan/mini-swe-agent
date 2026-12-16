@@ -60,6 +60,14 @@ modal = [
     "boto3",
 ]
 
+# surprisal steering (minisweagent.steering): reference graphs (sfg_constructor needs networkx), fastText embeddings
+steering = [
+    "networkx>=3.6",
+    "fasttext>=0.9.3",
+    "numpy",
+    "tqdm",
+]
+
 dev = [
     "pytest",
     "pytest-cov",

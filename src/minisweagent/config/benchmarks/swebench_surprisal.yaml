@@ -1,0 +1,124 @@
+# Surprisal steering (design/surprisal_steering.md): before each step runs, its first unit is scored against the
+# reference graph of gpt-5.4-xhigh's resolved runs (its subject, the fold that holds the instance out). If it is
+# surprising, the step does not run, and the agent is steered to the kind the reference would take next:
+# - inject (default): the agent is asked for ONE command of that kind
+# - hijack (-c agent.intervention_method=hijack): the generator's model writes that command, which runs instead
+# - both (-c agent.intervention_method=both): the agent is asked, and the generator's command is its answer
+#
+# Every parameter of the steering is in this file. Load it after swebench.yaml, swebench_pro.yaml and the agent's
+# model config; it does not need swebench_intervention.yaml. Use environment_class=docker_snapshot (edits are known
+# by their effect, as in the study). Needs: pip install -e '.[steering]', git submodule update --init.
+agent:
+  agent_class: intervention
+  intervention_method: inject
+  max_interventions: 0          # 0: no cap; no cooldown between interventions
+  reviewer_timeout: 300         # seconds for the generator's command
+  trigger_class: surprisal
+  trigger_kwargs:
+    # --- the reference (agent_trajectory_outputs, read only)
+    reference_root: ~/research/agent_trajectory_outputs/reference_cluster_and_graph/pro/strong/fasttext/atropos_kind/intra_model/intra_subject/kfold10/repeat_0/at_0.8/mt_0.99/20261111_mini_v2.4.6_gpt-5.4-xhigh
+    split: ~/research/agent_trajectory_outputs/splits/pro/strong/20261111_mini_v2.4.6_gpt-5.4-xhigh/kfold10/repeat_0.json
+    source: atropos_kind        # the one-hot keyword: the unit's kind (kind_symbol)
+    fasttext_model: ~/research/pretrained_models/cc.en.300.bin   # loaded once per process (~7 GB)
+    # instance_id: <id>         # single runs only; batch runs know it
+    # --- the score
+    alpha: 1.0                  # smoothing of P(j | h), as anomaly_detector
+    novel_history: token        # NOVEL units in the history: token (as the study) or skip
+    record_histories: [1, 2, 3] # history lengths scored and recorded at every step, for offline sweeps
+    # --- when: the step fires on its units' value
+    when:
+      history: 1                # past units (1: the study's score; 2: a trigram)
+      rule: threshold           # threshold (scaled surprisal > theta) or rank (not among the k most likely)
+      scale: max                # max (S / the reference's largest), percentile, context
+      theta: 0.5
+      k: 5                      # for rule: rank
+      aggregate: first          # first (decided), max, mean, sum
+    rollback: true              # undo a step whose symbol changed after it ran (python edit, patch write) and now fires
+    # --- what: the kind to steer to
+    what:
+      history: 2
+      selector: argmax          # argmax, sample (selector_kwargs: seed, temperature), topk (k)
+      selector_kwargs: {}
+      targets: [search, read, edit, test, execute, check, env, vcs, nav, patch]   # never submit, note, other
+    # --- how: per target kind, the agent's instruction (inject, both) and the generator's (hijack, both)
+    kinds:
+      search:
+        description: search the code
+        inject: search the code for what your next change depends on (a function, its callers, a config key), with grep, rg or find, limited to the relevant directories (e.g. grep -rn "name" lib/ src/, rg -n "Name" --type go, grep -rn "name" src/ --include=*.ts)
+        generator: searches the repository for the code the agent needs next (a function, its callers, a config key), printing file names and line numbers, limited to the relevant directories
+      read:
+        description: read the relevant code
+        inject: read the part of a file you are about to change, or of the code that calls it, around the relevant lines (e.g. sed -n '120,180p' <file>, nl -ba <file> | sed -n '120,180p')
+        generator: prints the relevant part of the most relevant file, at most 200 lines, around the lines that matter now
+      edit:
+        description: change the code
+        inject: make the next change the task needs to the source files, as one focused edit
+        generator: makes the next focused change the task needs to the source files, writing the code itself
+      test:
+        description: run the existing tests
+        inject: run the existing tests closest to what you changed, one test file or test function (e.g. python -m pytest <file>::<test> -q, go test ./<pkg>/ -run <Test>, npx jest <file>), piped to tail -n 30
+        generator: runs the narrowest existing tests that cover the agent's change, with the repository's test runner, piped to tail -n 30
+      execute:
+        description: run the code
+        inject: run a short script or command that exercises the behaviour the task describes and prints the result (e.g. python - <<'EOF' ... EOF, go run, node -e)
+        generator: runs a short reproduction of the task's behaviour that prints what happens, writing no files in the repository
+      check:
+        description: compile or type-check
+        inject: compile, type-check or lint only the files you changed (e.g. python -m py_compile <files>, go build ./<pkg>/... && go vet ./<pkg>/..., npx tsc --noEmit -p .)
+        generator: compiles or type-checks only the changed files or packages
+      env:
+        description: inspect the environment
+        inject: inspect the environment the code runs in, as far as the task depends on it (versions, installed packages, configuration; e.g. python --version, pip show <pkg>, go env, cat package.json)
+        generator: prints the versions, packages or configuration the task depends on
+      vcs:
+        description: review the changes with git
+        inject: look at your changes so far with git (git status, git diff)
+        generator: shows the agent's changes so far (git status and git diff)
+      nav:
+        description: look at the directory layout
+        inject: look at the layout of the relevant directory (e.g. ls <dir>, find <dir> -maxdepth 2 -type f)
+        generator: lists the relevant directory, at most two levels deep
+      patch:
+        description: write the submission patch
+        inject: write your changes into the submission patch (git diff -- <changed files> > patch.txt), then read it
+        generator: writes the agent's changes to the source files into patch.txt (git diff -- <files> > patch.txt) and prints it
+  inject_template: |
+    <intervention>
+    Your planned command was not executed: {{ previous_symbol or "the start" }} → {{ planned_symbol }} is unusual at this point. Agents that solved similar tasks in this repository most often {{ target_text.description }} here (p = {{ target_probability }}).
+    Your next command must be ONE bash command that does this: {{ target_text.inject }}.
+    </intervention>
+  both_template: |
+    <intervention>
+    Agents that solved similar tasks in this repository most often {{ target_text.description }} at this point (p = {{ target_probability }}).
+    Your next command must be ONE bash command that does this: {{ target_text.inject }}.
+    </intervention>
+  hijack_template: |
+    <intervention>
+    Your planned command was not executed: {{ previous_symbol or "the start" }} → {{ planned_symbol }} is unusual at this point. Agents that solved similar tasks in this repository most often {{ target_text.description }} here. A reviewer ran this command for you:
+    ```bash
+    {{ command }}
+    ```
+    Its output follows.
+    </intervention>
+  generator_class: model
+  generator_kwargs:
+    template: |
+      You are reviewing a software engineering agent working on a task in a repository. Its trajectory so far (JSON list of messages; the first is the task):
+      {{ trajectory }}
+
+      The agent's next step would have been unusual. Agents that solved similar tasks in this repository most often {{ target_text.description }} at this point.
+      Write ONE bash command, to run in the agent's environment, that {{ target_text.generator }}. Base it on the task and on what the agent has done so far.
+      Respond with one bash tool call that contains only the command.
+    model:                      # the generator (hijack, both); API keys come from the environment
+      model_name: openai/gpt-5.4
+      model_class: openrouter
+      model_kwargs:
+        temperature: null
+        max_tokens: 65536
+        reasoning:
+          enabled: true
+          effort: medium
+        provider:
+          order: [openai/flex]
+          allow_fallbacks: false
+        parallel_tool_calls: false

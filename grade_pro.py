@@ -174,7 +174,7 @@ def write_summary(args) -> dict:
 def main() -> None:
     args = parse_args()
     stop = threading.Event()
-    signal.signal(signal.SIGTERM, lambda *_: stop.set())
+    signal.signal(signal.SIGTERM, lambda *_: threading.Thread(target=stop.set).start())
     futures, failures, to_remove = {}, Counter(), set()
 
     def collect():
