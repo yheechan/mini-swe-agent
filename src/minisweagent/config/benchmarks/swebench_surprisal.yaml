@@ -28,10 +28,15 @@ agent:
       theta: 0.5
       k: 5                      # for rule: rank
       aggregate: first          # first (decided), max, mean, sum
-    rollback: true              # undo a step whose symbol changed after it ran (python edit, patch write) and now fires
+    rollback: true              # steps whose symbol may change (scripts, writes) run first, are judged on their actual symbol, and are undone if they fire
+    keep_kinds: [patch]         # kinds that never fire: a patch write is kept (no rollback, no intervention)
+    # inject only (design §8.3): the agent's answer to the note runs unjudged (scores still recorded), and the
+    # target's cluster enters the history, as the generator's command does under hijack
+    judge_inject_answer: false
+    inject_target_history: true
     # --- what: the kind to steer to
     what:
-      history: 2
+      history: 1
       selector: argmax          # argmax, sample (selector_kwargs: seed, temperature), topk (k)
       selector_kwargs: {}
       targets: [search, read, edit, test, execute, check, env, vcs, nav, patch]   # never submit, note, other

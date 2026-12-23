@@ -192,7 +192,10 @@ def test_inject_steers_surprising_step(tmp_path, steering):
     assert [p["planned"]["fires"] for p in planned] == [False, False, True, False, False, False]
     assert [p["executed"]["units"][0]["symbol"] for p in planned[:2]] == ["read", "execute"]
     assert "executed" not in planned[2] and agent.trigger.info["reference_unit"] == "flipt/fold_0"
-    assert [agent.trigger.reference.symbols[c] for c in agent.trigger.history] == ["read", "execute", "edit", "test"]
+    # the target (edit) enters the history after the note, then the answer's own units
+    assert planned[3]["planned"]["answers_inject"] and record["history_added"] in agent.trigger.history
+    symbols = [agent.trigger.reference.symbols[c] for c in agent.trigger.history]
+    assert symbols == ["read", "execute", "edit", "edit", "test"]
 
 
 def test_hijack_generator_command_enters_history(tmp_path, steering):
@@ -236,4 +239,101 @@ def test_rollback_of_step_that_turned_out_to_edit(tmp_path, steering):
         "execute",
         "edit",
     )
+    assert surprisal["planned"]["deferred"] and not surprisal["planned"]["fires"]
+    symbols = [agent.trigger.reference.symbols[c] for c in agent.trigger.history]
+    assert symbols == ["read", "execute", "execute", "edit", "test"]
+
+
+def test_deferred_step_that_fires_only_as_static_runs(tmp_path, steering):
+    # after read, execute: execute -> execute is not the most likely move, execute -> edit is
+    script = "python -c \"open('lib/a.py', 'w').write('changed')\""
+    agent = make_agent(tmp_path, steering, "cat lib/a.py", "python repro.py", script, "python -m pytest", SUBMIT)
+    agent.run("task")
+    assert interventions(agent) == [] and (tmp_path / "lib/a.py").read_text() == "changed"
+    commands = [m.get("extra", {}).get("actions", [{}])[0].get("command") for m in agent.messages]
+    surprisal = agent.messages[commands.index(script)]["extra"]["surprisal"]
+    assert (surprisal["planned"]["deferred"], surprisal["planned"]["fires"], surprisal["executed"]["fires"]) == (
+        True,
+        True,
+        False,
+    )
+    assert "rolled_back" not in surprisal
     assert [agent.trigger.reference.symbols[c] for c in agent.trigger.history] == ["read", "execute", "edit", "test"]
+
+
+@pytest.mark.parametrize(("rollback", "rolled_back"), [(True, ["lib/a.py"]), (False, None)])
+def test_edit_surprising_before_and_after_running(tmp_path, steering, rollback, rolled_back):
+    """read -> edit is not the most likely move: with rollback the edit runs and is undone, without it never runs."""
+    agent = make_agent(
+        tmp_path,
+        {**steering, "rollback": rollback},
+        "cat lib/a.py",
+        "sed -i s/a/z/ lib/a.py",
+        "python repro.py",
+        "sed -i s/b/c/ b.py",
+        "python -m pytest",
+        SUBMIT,
+    )
+    agent.run("task")
+    [record] = interventions(agent)
+    assert (record["planned_symbol"], record["rolled_back"]) == ("edit", rolled_back)
+    assert (tmp_path / "lib/a.py").read_text() == "a = 1\n"
+    commands = [m.get("extra", {}).get("actions", [{}])[0].get("command") for m in agent.messages]
+    surprisal = agent.messages[commands.index("sed -i s/a/z/ lib/a.py")]["extra"]["surprisal"]
+    assert (surprisal["planned"].get("deferred", False), "rolled_back" in surprisal) == (rollback, rollback)
+    symbols = [agent.trigger.reference.symbols[c] for c in agent.trigger.history]
+    assert symbols == ["read", "execute", "execute", "edit", "test"]
+
+
+@pytest.mark.parametrize(("keep_kinds", "kept"), [([], False), (["patch"], True)])
+def test_patch_write_kept(tmp_path, steering, keep_kinds, kept):
+    """read -> patch fires after running: rolled back, unless patch is a kept kind."""
+    write = "git diff > patch.txt"
+    agent = make_agent(
+        tmp_path,
+        {**steering, "keep_kinds": keep_kinds},
+        "cat lib/a.py",
+        write,
+        SUBMIT,
+        SUBMIT,
+        max_interventions=1,
+    )
+    agent.run("task")
+    assert ("patch" in [r["planned_symbol"] for r in interventions(agent)]) != kept
+    assert (tmp_path / "patch.txt").exists() == kept
+    commands = [m.get("extra", {}).get("actions", [{}])[0].get("command") for m in agent.messages]
+    surprisal = agent.messages[commands.index(write)]["extra"]["surprisal"]
+    assert ("rolled_back" in surprisal, surprisal.get("executed", {}).get("kept", False)) == (not kept, kept)
+    assert agent.trigger.info["keep_kinds"] == keep_kinds
+
+
+@pytest.mark.parametrize(
+    ("judge", "target_history", "fired", "history"),
+    [
+        (True, False, ["nav", "nav"], ["read", "execute", "edit", "test"]),
+        (False, True, ["nav", "edit"], ["read", "execute", "edit", "NOVEL", "read", "test"]),
+        (False, False, ["nav", "edit"], ["read", "execute", "NOVEL", "test"]),
+    ],
+)
+def test_inject_answer_and_target_history(tmp_path, steering, judge, target_history, fired, history):
+    """execute -> nav fires (target edit); the answer is nav again: judged it fires again, else it runs."""
+    agent = make_agent(
+        tmp_path,
+        {**steering, "judge_inject_answer": judge, "inject_target_history": target_history},
+        "cat lib/a.py",
+        "python repro.py",
+        "ls lib",
+        "ls lib",
+        "sed -i s/b/c/ b.py",
+        "python -m pytest",
+        SUBMIT,
+        max_interventions=2,
+    )
+    agent.run("task")
+    records = interventions(agent)
+    assert [r["planned_symbol"] for r in records] == fired
+    assert ("history_added" in records[0]) == target_history
+    answer = [m for m in agent.messages if m.get("role") == "assistant"][3]["extra"]["surprisal"]
+    assert (answer["planned"].get("answers_inject", False), answer["planned"]["fires"]) == (not judge, judge)
+    assert ("executed" in answer) != judge and answer["planned"]["value"] == 7
+    assert [agent.trigger.reference.symbols.get(c, "NOVEL") for c in agent.trigger.history] == history
