@@ -68,6 +68,14 @@ steering = [
     "tqdm",
 ]
 
+# LivePlan baseline (minisweagent.agents.liveplan): Agent-Planner's monitor and refiner
+liveplan = [
+    "bashlex",
+    "networkx>=3.6",
+    "pygraphviz",
+    "tenacity",
+]
+
 dev = [
     "pytest",
     "pytest-cov",

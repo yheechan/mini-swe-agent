@@ -10,6 +10,7 @@ _AGENT_MAPPING = {
     "interactive": "minisweagent.agents.interactive.InteractiveAgent",
     "intervention": "minisweagent.intervention.agent.InterventionAgent",
     "interactive_intervention": "minisweagent.agents.interactive_intervention.InteractiveInterventionAgent",
+    "liveplan": "minisweagent.agents.liveplan.LivePlanAgent",
 }
 
 

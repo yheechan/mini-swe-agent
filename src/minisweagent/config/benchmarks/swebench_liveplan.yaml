@@ -1,0 +1,22 @@
+# LivePlan baseline (Agent-Planner, the git submodule in src/minisweagent/modules/agent_planner; after cloning:
+# git submodule update --init; dependencies: pip install -e '.[liveplan]'). Before each step LivePlan's monitor checks
+# its rules (default_rules: plan compliance, oscillations, dwell times, repeated views). On a firing the planned
+# commands are not executed (blocking rules) or run (non-blocking rules); then the agent gets the monitor's message,
+# or outside the cooldown (5 steps or 5 firings) the refiner's guidance.
+#
+# Load after swebench.yaml (and swebench_pro.yaml). Modes:
+#   -c agent.liveplan_mode=refiner (default): LivePlan
+#   -c agent.liveplan_mode=monitor: the monitor's messages only, no LLM
+# The refiner's prompt and default model (openai/gpt-5.2-codex) come from Agent-Planner's plan_refiner/config/default.yaml.
+# Another refiner model, in a config of your own (the refiner reads OPENROUTER_API_KEY), e.g.
+#   agent:
+#     refiner_model:
+#       model_name: openai/gpt-5.4
+#       model_kwargs: {temperature: 0.0, max_tokens: 3000, reasoning: {effort: medium}}
+#       set_cache_control: default_end
+agent:
+  agent_class: liveplan
+  liveplan_mode: refiner
+  rules_config: default_rules
+  refiner_config: config/default.yaml
+  refiner_model: null

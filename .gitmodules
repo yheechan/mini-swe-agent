@@ -13,3 +13,6 @@
 [submodule "src/minisweagent/modules/anomaly_detector"]
 	path = src/minisweagent/modules/anomaly_detector
 	url = https://github.com/yheechan/anomaly_detector.git
+[submodule "src/minisweagent/modules/agent_planner"]
+	path = src/minisweagent/modules/agent_planner
+	url = https://github.com/yheechan/Agent-Planner.git
